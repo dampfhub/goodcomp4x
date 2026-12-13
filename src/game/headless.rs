@@ -2,7 +2,7 @@
 
 use std::io::{self, BufWriter, Write};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -38,6 +38,9 @@ Usage: vulkan_engine simulate [OPTIONS]
   --blue POLICY   first policy: standard, melee-first, ranged-first
   --red POLICY    second policy (same choices, default standard)
   --paired        use each seed twice, swapping Blue and Red (even --games)
+  --world-sides N number of sides in World (2-7; default varies by seed)
+  --reverse-planning  plan bot turns in reverse side order
+  --trace         log combat, city state and timing for one match (--games 1)
 
 CSV goes to stdout and throughput to stderr. Other sides use standard.";
 
@@ -50,6 +53,9 @@ struct Options {
     blue: BotPolicy,
     red: BotPolicy,
     paired: bool,
+    world_sides: Option<usize>,
+    reverse_planning: bool,
+    trace: bool,
 }
 
 impl Default for Options {
@@ -63,6 +69,9 @@ impl Default for Options {
             blue: BotPolicy::Standard,
             red: BotPolicy::Standard,
             paired: false,
+            world_sides: None,
+            reverse_planning: false,
+            trace: false,
         }
     }
 }
@@ -96,7 +105,16 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 options.paired = true;
                 continue;
             }
-            "--games" | "--turns" | "--seed" | "--jobs" | "--scenario" | "--blue" | "--red" => {}
+            "--trace" => {
+                options.trace = true;
+                continue;
+            }
+            "--reverse-planning" => {
+                options.reverse_planning = true;
+                continue;
+            }
+            "--games" | "--turns" | "--seed" | "--jobs" | "--scenario" | "--blue" | "--red"
+            | "--world-sides" => {}
             _ => bail!("unknown simulation option {flag:?}; see simulate --help"),
         }
         let value = args
@@ -111,6 +129,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--scenario" => options.scenario = Scenario::from_name(&value).with_context(invalid)?,
             "--blue" => options.blue = policy(&value)?,
             "--red" => options.red = policy(&value)?,
+            "--world-sides" => options.world_sides = Some(value.parse().with_context(invalid)?),
             _ => unreachable!(),
         }
     }
@@ -131,6 +150,18 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         options.seed.checked_add((seeds - 1) as u64).is_some(),
         "seed range overflows u64"
     );
+    if let Some(sides) = options.world_sides {
+        ensure!(
+            options.scenario == Scenario::World && (2..=Team::ALL.len()).contains(&sides),
+            "--world-sides requires World and a count from 2 through 7"
+        );
+    }
+    if options.trace {
+        ensure!(options.games == 1, "--trace requires --games 1");
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+            .format_timestamp(None)
+            .try_init()?;
+    }
     batch(&options)
 }
 
@@ -154,18 +185,41 @@ fn play(options: &Options, index: usize) -> (String, u32) {
     } else {
         (options.blue, options.red)
     };
+    let start = Instant::now();
     let mut game = GameState::new();
+    if let Some(sides) = options.world_sides {
+        game.settings.world_ai = sides - 1;
+    }
     game.reseed(seed);
     game.switch_scenario(options.scenario);
     game.bot_policies[Team::Blue.index()] = blue;
     game.bot_policies[Team::Red.index()] = red;
     game.humans.clear();
     game.settings.instant_playback = true;
+    game.settings.turn_transition = false;
     // Frontier reserves a Red scout for the local player in the sandbox.
     game.player_controlled_units.clear();
+    let setup = start.elapsed();
+    let mut planning = Duration::ZERO;
+    let mut resolving = Duration::ZERO;
 
     let mut ever_owned_city = [false; Team::ALL.len()];
     let (sides, outcome, winner) = loop {
+        if options.trace {
+            for city in &game.cities {
+                let garrison = city.interior.fighters.len();
+                eprintln!(
+                    "turn {} city {} {:?} at ({},{}) population {} command post {:.1} fighters {garrison}",
+                    game.turn,
+                    city.id,
+                    city.team,
+                    city.pos.q,
+                    city.pos.r,
+                    city.population,
+                    city.interior.core_hp
+                );
+            }
+        }
         let mut sides: [Side; Team::ALL.len()] = Default::default();
         let mut has_settler = [false; Team::ALL.len()];
         for city in &game.cities {
@@ -194,11 +248,30 @@ fn play(options: &Options, index: usize) -> (String, u32) {
             }
             _ if game.turn >= options.turns => break (sides, "turn_limit", None),
             _ => {
-                game.resolve_turn();
+                let start = options.trace.then(Instant::now);
+                game.resolve_turn_with_bot_order(options.reverse_planning);
+                if let Some(start) = start {
+                    planning += start.elapsed();
+                    for unit in game.units.iter().filter(|unit| unit.team.is_side()) {
+                        log::info!(
+                            "{unit} at {:?}, move {:?}, attack {:?}",
+                            unit.pos,
+                            unit.planned_move,
+                            unit.planned_attack
+                        );
+                    }
+                }
+                let start = options.trace.then(Instant::now);
                 game.update(0.0);
+                if let Some(start) = start {
+                    resolving += start.elapsed();
+                }
             }
         }
     };
+    if options.trace {
+        eprintln!("setup {setup:?}, bot planning {planning:?}, turn update {resolving:?}");
+    }
     let winner = winner.map_or(String::new(), |team| format!("{team:?}"));
     let mut rows = String::new();
     for (team, side) in Team::ALL.into_iter().zip(sides) {
