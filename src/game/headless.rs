@@ -8,21 +8,40 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::{GameState, Scenario, Team};
 
-/// The planner's preference when choosing between basic Barracks troops.
+/// Strategy variants for headless experiments.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum BotPolicy {
     #[default]
     Standard,
     MeleeFirst,
     RangedFirst,
+    ExpandEarly,
+    GrowFirst,
+    SiegeFirst,
 }
 
 impl BotPolicy {
     pub(super) fn prefer_ranged(self, standard: bool) -> bool {
         match self {
-            Self::Standard => standard,
             Self::MeleeFirst => false,
             Self::RangedFirst => true,
+            _ => standard,
+        }
+    }
+
+    pub(super) fn settle_at(self, standard: usize) -> usize {
+        match self {
+            Self::ExpandEarly => standard - 1,
+            Self::GrowFirst => standard + 2,
+            _ => standard,
+        }
+    }
+
+    pub(super) fn siege_share(self, standard: usize) -> usize {
+        if self == Self::SiegeFirst {
+            2
+        } else {
+            standard
         }
     }
 }
@@ -36,6 +55,7 @@ Usage: vulkan_engine simulate [OPTIONS]
   --jobs N        worker threads (default available CPU parallelism)
   --scenario NAME scenario (default cities)
   --blue POLICY   first policy: standard, melee-first, ranged-first
+                  or expand-early, grow-first, siege-first
   --red POLICY    second policy (same choices, default standard)
   --paired        use each seed twice, swapping Blue and Red (even --games)
   --world-sides N number of sides in World (2-7; default varies by seed)
@@ -81,6 +101,9 @@ fn policy(name: &str) -> Result<BotPolicy> {
         "standard" => BotPolicy::Standard,
         "melee-first" => BotPolicy::MeleeFirst,
         "ranged-first" => BotPolicy::RangedFirst,
+        "expand-early" => BotPolicy::ExpandEarly,
+        "grow-first" => BotPolicy::GrowFirst,
+        "siege-first" => BotPolicy::SiegeFirst,
         _ => bail!("unknown bot policy {name:?}"),
     })
 }
@@ -90,6 +113,9 @@ fn policy_name(policy: BotPolicy) -> &'static str {
         BotPolicy::Standard => "standard",
         BotPolicy::MeleeFirst => "melee-first",
         BotPolicy::RangedFirst => "ranged-first",
+        BotPolicy::ExpandEarly => "expand-early",
+        BotPolicy::GrowFirst => "grow-first",
+        BotPolicy::SiegeFirst => "siege-first",
     }
 }
 

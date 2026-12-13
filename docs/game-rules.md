@@ -1157,7 +1157,8 @@ reach, and then holds them until they're claimed, attacking enemies in range fro
 onto a worker it can reach this turn, capturing it; otherwise it attacks its target if already in
 range, or moves to the reachable hex with the shortest remaining walk (staying put on a tie),
 attacking if that brings it into range. Heading anywhere else than an enemy (ruins, a city, the
-unknown), it attacks any enemy in sight in range of where it ends up. Next to an enemy city it
+unknown), it attacks any enemy in sight in range of where it fires. A unit that fires before
+moving uses its starting hex to pick a shot. Next to an enemy city it
 holds its ground there, its fighters going in through the gates (see City interiors). It skips hexes a
 teammate already claimed, and units in a contested hex stay and fight. It uses no ability but a
 scout's Lookout (below), and ignores any player-controlled AI unit; its settlers go their own

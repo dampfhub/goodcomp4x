@@ -15,8 +15,11 @@ Changing the thread count does not change the results.
 
 The runner uses the live game's scenario setup, AI planner, and turn resolver.
 Every seat is controlled by the AI, including during city assaults.
-The two experimental policies only change which
-basic Barracks troop the AI tries first. `standard` is the ordinary AI.
+`standard` is the ordinary AI. `melee-first` and `ranged-first` change
+which basic Barracks troop it tries first. `expand-early` and `grow-first`
+change the population threshold for training settlers from 4 to 3 or 6.
+`siege-first` raises the permitted share of siege troops from one in
+three to one in two, with the usual price and enemy city checks.
 With `--paired`, each seed runs twice with the two policies on opposite sides.
 The World scenario can have more than two sides, with standard bots in the
 other seats. The Cities scenario gives a two-sided matchup.
@@ -53,3 +56,6 @@ Combat still uses the normal simultaneous steps by unit type. Use
 `--world-sides` to set the number of players on a generated World map.
 With two sides, both seats use the selected policies and there are no
 additional standard bots.
+
+See the [World bot strategy study](world-strategy-study.md) for paired
+benchmarks and the Cities opening investigation.
