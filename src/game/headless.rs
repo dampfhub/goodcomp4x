@@ -1,0 +1,266 @@
+//! Batch bot matches using the same state, planning and playback as the game.
+
+use std::io::{self, BufWriter, Write};
+use std::thread;
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail, ensure};
+
+use super::{GameState, Scenario, Team};
+
+/// The planner's preference when choosing between basic Barracks troops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum BotPolicy {
+    #[default]
+    Standard,
+    MeleeFirst,
+    RangedFirst,
+}
+
+impl BotPolicy {
+    pub(super) fn prefer_ranged(self, standard: bool) -> bool {
+        match self {
+            Self::Standard => standard,
+            Self::MeleeFirst => false,
+            Self::RangedFirst => true,
+        }
+    }
+}
+
+const USAGE: &str = "\
+Usage: vulkan_engine simulate [OPTIONS]
+
+  --games N       number of matches (default 100)
+  --turns N       maximum turns per match (default 100)
+  --seed N        first seed (default 0)
+  --jobs N        worker threads (default available CPU parallelism)
+  --scenario NAME scenario (default cities)
+  --blue POLICY   first policy: standard, melee-first, ranged-first
+  --red POLICY    second policy (same choices, default standard)
+  --paired        use each seed twice, swapping Blue and Red (even --games)
+
+CSV goes to stdout and throughput to stderr. Other sides use standard.";
+
+struct Options {
+    games: usize,
+    turns: u32,
+    seed: u64,
+    jobs: usize,
+    scenario: Scenario,
+    blue: BotPolicy,
+    red: BotPolicy,
+    paired: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            games: 100,
+            turns: 100,
+            seed: 0,
+            jobs: thread::available_parallelism().map_or(1, usize::from),
+            scenario: Scenario::Cities,
+            blue: BotPolicy::Standard,
+            red: BotPolicy::Standard,
+            paired: false,
+        }
+    }
+}
+
+fn policy(name: &str) -> Result<BotPolicy> {
+    Ok(match name {
+        "standard" => BotPolicy::Standard,
+        "melee-first" => BotPolicy::MeleeFirst,
+        "ranged-first" => BotPolicy::RangedFirst,
+        _ => bail!("unknown bot policy {name:?}"),
+    })
+}
+
+fn policy_name(policy: BotPolicy) -> &'static str {
+    match policy {
+        BotPolicy::Standard => "standard",
+        BotPolicy::MeleeFirst => "melee-first",
+        BotPolicy::RangedFirst => "ranged-first",
+    }
+}
+
+pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let mut options = Options::default();
+    while let Some(flag) = args.next() {
+        match flag.as_str() {
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            "--paired" => {
+                options.paired = true;
+                continue;
+            }
+            "--games" | "--turns" | "--seed" | "--jobs" | "--scenario" | "--blue" | "--red" => {}
+            _ => bail!("unknown simulation option {flag:?}; see simulate --help"),
+        }
+        let value = args
+            .next()
+            .with_context(|| format!("{flag} needs a value"))?;
+        let invalid = || format!("invalid value for {flag}: {value:?}");
+        match flag.as_str() {
+            "--games" => options.games = value.parse().with_context(invalid)?,
+            "--turns" => options.turns = value.parse().with_context(invalid)?,
+            "--seed" => options.seed = value.parse().with_context(invalid)?,
+            "--jobs" => options.jobs = value.parse().with_context(invalid)?,
+            "--scenario" => options.scenario = Scenario::from_name(&value).with_context(invalid)?,
+            "--blue" => options.blue = policy(&value)?,
+            "--red" => options.red = policy(&value)?,
+            _ => unreachable!(),
+        }
+    }
+    ensure!(
+        options.games > 0 && options.turns > 0 && options.jobs > 0,
+        "--games, --turns and --jobs must be positive"
+    );
+    ensure!(
+        !options.paired || options.games.is_multiple_of(2),
+        "--paired requires an even --games"
+    );
+    ensure!(
+        options.scenario != Scenario::Combat,
+        "combat has no cities or settlers; choose a city conquest scenario"
+    );
+    let seeds = options.games / if options.paired { 2 } else { 1 };
+    ensure!(
+        options.seed.checked_add((seeds - 1) as u64).is_some(),
+        "seed range overflows u64"
+    );
+    batch(&options)
+}
+
+#[derive(Default)]
+struct Side {
+    cities: usize,
+    population: usize,
+    units: usize,
+}
+
+fn play(options: &Options, index: usize) -> (String, u32) {
+    use std::fmt::Write as _;
+
+    let (seed, swapped) = if options.paired {
+        (options.seed + (index / 2) as u64, index % 2 == 1)
+    } else {
+        (options.seed + index as u64, false)
+    };
+    let (blue, red) = if swapped {
+        (options.red, options.blue)
+    } else {
+        (options.blue, options.red)
+    };
+    let mut game = GameState::new();
+    game.reseed(seed);
+    game.switch_scenario(options.scenario);
+    game.bot_policies[Team::Blue.index()] = blue;
+    game.bot_policies[Team::Red.index()] = red;
+    game.humans.clear();
+    game.settings.instant_playback = true;
+    // Frontier reserves a Red scout for the local player in the sandbox.
+    game.player_controlled_units.clear();
+
+    let mut ever_owned_city = [false; Team::ALL.len()];
+    let (sides, outcome, winner) = loop {
+        let mut sides: [Side; Team::ALL.len()] = Default::default();
+        let mut has_settler = [false; Team::ALL.len()];
+        for city in &game.cities {
+            let side = &mut sides[city.team.index()];
+            side.cities += 1;
+            side.population += city.population;
+            ever_owned_city[city.team.index()] = true;
+        }
+        for unit in game
+            .units
+            .iter()
+            .flat_map(|unit| std::iter::once(unit).chain(&unit.cargo))
+        {
+            if unit.team.is_side() {
+                sides[unit.team.index()].units += 1;
+                has_settler[unit.team.index()] |= game.settlers.contains(&unit.id);
+            }
+        }
+        let mut remaining = Team::ALL.into_iter().filter(|team| {
+            let i = team.index();
+            sides[i].cities > 0 || (!ever_owned_city[i] && has_settler[i])
+        });
+        match (remaining.next(), remaining.next()) {
+            (Some(team), None) if sides[team.index()].cities > 0 => {
+                break (sides, "city_conquest", Some(team));
+            }
+            _ if game.turn >= options.turns => break (sides, "turn_limit", None),
+            _ => {
+                game.resolve_turn();
+                game.update(0.0);
+            }
+        }
+    };
+    let winner = winner.map_or(String::new(), |team| format!("{team:?}"));
+    let mut rows = String::new();
+    for (team, side) in Team::ALL.into_iter().zip(sides) {
+        let policy = game.bot_policies[team.index()];
+        writeln!(
+            rows,
+            "{},{seed},{},{},{outcome},{winner},{team:?},{},{},{},{}",
+            index + 1,
+            options.scenario.name(),
+            game.turn,
+            policy_name(policy),
+            side.cities,
+            side.population,
+            side.units,
+        )
+        .expect("writing to a String cannot fail");
+    }
+    (rows, game.turn)
+}
+
+fn batch(options: &Options) -> Result<()> {
+    let start = Instant::now();
+    let jobs = options.jobs.min(options.games);
+    let results = thread::scope(|scope| {
+        let workers: Vec<_> = (0..jobs)
+            .map(|job| {
+                thread::Builder::new().spawn_scoped(scope, move || {
+                    (job..options.games)
+                        .step_by(jobs)
+                        .map(|index| (index, play(options, index)))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect::<io::Result<_>>()?;
+        let mut results = Vec::with_capacity(options.games);
+        for worker in workers {
+            results.extend(
+                worker
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("simulation worker panicked"))?,
+            );
+        }
+        Ok::<_, anyhow::Error>(results)
+    })?;
+    let mut results = results;
+    results.sort_unstable_by_key(|(index, _)| *index);
+    let mut out = BufWriter::new(io::stdout().lock());
+    writeln!(
+        out,
+        "match,seed,scenario,turns,outcome,winner,side,policy,cities,population,units"
+    )?;
+    let mut turns = 0_u64;
+    for (_, (rows, count)) in results {
+        out.write_all(rows.as_bytes())?;
+        turns += u64::from(count);
+    }
+    out.flush()?;
+    let seconds = start.elapsed().as_secs_f64();
+    eprintln!(
+        "{} matches, {turns} turns, {jobs} workers in {seconds:.2}s ({:.1} matches/s)",
+        options.games,
+        options.games as f64 / seconds
+    );
+    Ok(())
+}

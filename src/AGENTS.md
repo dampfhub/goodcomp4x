@@ -27,6 +27,9 @@ from the executable, and the icons are set again as new handles a second after t
 shows (`refresh_icons`), because Windows doesn't always redraw the button with icons set as
 the window is created (it did once the window was minimized and restored).
 
+`main.rs` dispatches the `simulate` subcommand to `game/headless.rs` before
+starting the window, renderer or network. See `docs/headless.md`.
+
 ## Frame and input flow
 
 - Each redraw, `App` calls `game.update(dt)` and `game.animate_clouds(dt)` (skipped in

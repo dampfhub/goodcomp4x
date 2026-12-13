@@ -521,9 +521,9 @@ impl GameState {
                 } else {
                     2
                 };
-                let basics = if soldiers(self, Some(UnitType::Ranged)) * ranged_share
-                    < soldiers(self, Some(UnitType::Melee))
-                {
+                let standard = soldiers(self, Some(UnitType::Ranged)) * ranged_share
+                    < soldiers(self, Some(UnitType::Melee));
+                let basics = if self.bot_policies[team.index()].prefer_ranged(standard) {
                     [BuildUnit::Ranged, BuildUnit::Melee]
                 } else {
                     [BuildUnit::Melee, BuildUnit::Ranged]

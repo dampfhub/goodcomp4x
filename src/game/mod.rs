@@ -14,6 +14,7 @@ mod fast_hash;
 mod fog;
 mod font;
 mod group;
+pub(crate) mod headless;
 mod hex;
 pub mod keys;
 mod map_icons;
@@ -87,6 +88,7 @@ Rules: see docs/game-rules.md.";
 
 #[derive(Clone)]
 pub struct GameState {
+    bot_policies: [headless::BotPolicy; Team::ALL.len()],
     cities: Vec<city::City>,
     /// Each side's food, wood and metal, indexed by `Team::index`
     /// (`city/economy.rs`).
@@ -361,6 +363,7 @@ impl GameState {
             memory: fog::Memory::default(),
             side_memory: Default::default(),
             turn: 0,
+            bot_policies: Default::default(),
             camera: Camera::new(Vec2::ZERO, (GRID_RADIUS as f32 + 1.5) * HEX_SIZE),
             rng: GameRng::seed_from_u64(rand::random()),
             rng_seed: 0,
