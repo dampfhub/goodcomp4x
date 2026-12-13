@@ -17,6 +17,9 @@ vertex lists. File-level maps and the rules for editing each layer are in `src/A
 
 ## Repository layout
 
+The `simulate` subcommand runs the normal AI and turn resolver without starting the
+window or renderer. See [Headless bot matches](headless.md).
+
 ```
 AGENTS.md            agent instructions for the whole repo (nested ones under src/)
 README.md            what this is and how to run it

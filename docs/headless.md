@@ -1,0 +1,35 @@
+# Headless bot matches
+
+Build once with `cargo build --release`, then run the release executable.
+The standard build still needs the shader compiler (see the repository README).
+The simulator runs without a display, GPU, Vulkan device, or network session.
+
+```powershell
+.\target\release\vulkan_engine.exe simulate --scenario cities --games 1000 --turns 100 --seed 42 --blue melee-first --red ranged-first --paired > matches.csv
+```
+
+`simulate --help` lists the options. By default, the runner uses the
+available CPU threads. Use `--jobs` to limit concurrency. It writes CSV in
+match order to stdout and reports elapsed time and throughput on stderr.
+Changing the thread count does not change the results.
+
+The runner uses the live game's scenario setup, AI planner, and turn resolver.
+Every seat is controlled by the AI, including during city assaults.
+The two experimental policies only change which
+basic Barracks troop the AI tries first. `standard` is the ordinary AI.
+With `--paired`, each seed runs twice with the two policies on opposite sides.
+The World scenario can have more than two sides, with standard bots in the
+other seats. The Cities scenario gives a two-sided matchup.
+
+In the simulator, a side wins by taking every rival's last city, including
+cities founded during the match. A side that starts with a settler stays
+in contention until it loses that settler or founds its first city. The
+Combat scenario has no cities or settlers and is unavailable in this mode.
+The default cap is 100 turns, configurable with `--turns`.
+The CSV includes one row
+per side slot, including empty slots. Each row includes its assigned policy
+and final cities, total population, and unit count (including embarked units).
+Filter for `outcome=city_conquest` to count wins by the `winner` column
+(count each match once). A `turn_limit` result has no winner. Compare
+city count, population, and units at the cap to see where stalemates favored
+one side without counting those matches as wins.

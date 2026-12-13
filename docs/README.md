@@ -3,6 +3,7 @@
 | File | What it answers | Status |
 |---|---|---|
 | [architecture.md](architecture.md) | How the code is layered, what happens in a frame and in a turn | current |
+| [headless.md](headless.md) | Run and compare large batches of seeded bot matches without graphics | current |
 | [game-rules.md](game-rules.md) | What the game does: map, units, orders, resolution, combat, cities, AI | current; update with every behavior change |
 | [controls.md](controls.md) | Every key and mouse action, for players | current; update with every input change |
 | [ui-system.md](ui-system.md) | How screen-space panels are built, docked and hit-tested | current; read before adding UI |

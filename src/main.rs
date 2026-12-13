@@ -12,11 +12,17 @@ mod screenshot;
 use winit::event_loop::EventLoop;
 
 fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "simulate") {
+        args.next();
+        return game::headless::run(args);
+    }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let options = cli::Options::parse(std::env::args().skip(1))?;
+    let options = cli::Options::parse(args)?;
     if options.help {
         println!("{}", cli::USAGE);
+        println!("\nUse vulkan_engine simulate --help for headless bot matches.");
         return Ok(());
     }
 
