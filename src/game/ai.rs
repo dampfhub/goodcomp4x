@@ -534,7 +534,8 @@ impl GameState {
                 // at most.
                 let siege_reserve = AI_RESERVE + AI_METAL_RESERVE + AI_METAL_RESERVE;
                 let against_cities = (!known.cities.is_empty()
-                    && (sieges + 1) * AI_SIEGE_SHARE <= army + 1
+                    && (sieges + 1) * self.bot_policies[team.index()].siege_share(AI_SIEGE_SHARE)
+                        <= army + 1
                     && spare.covers(siege.price() + siege_reserve))
                 .then_some(siege);
                 let builds = against_mounted
@@ -565,7 +566,7 @@ impl GameState {
                 choices.push(Build::Scout);
             }
             if !settling
-                && c.population >= AI_SETTLE_POPULATION
+                && c.population >= self.bot_policies[team.index()].settle_at(AI_SETTLE_POPULATION)
                 && spare.covers(Build::Settler.price())
                 && self.ai_city_site(team, c.pos, known, false).is_some()
             {
@@ -1145,16 +1146,22 @@ impl GameState {
                     .unwrap_or(unit.pos)
             };
 
+            let moves_first = super::turn::moves_before_attacking(unit.unit_type);
             if dest != pos {
                 self.units[idx].planned_move = Some(dest);
             }
+            let firing_hex = if moves_first { dest } else { pos };
             let attack = if known.enemies.contains(&target) {
-                let in_reach = dest != target
-                    && dest.distance(target) <= stats.attack_range
+                let in_reach = firing_hex != target
+                    && firing_hex.distance(target) <= stats.attack_range
                     && self.known_attack_target_legal(idx, target, false, fog);
-                in_reach.then_some(target)
+                in_reach.then_some(target).or_else(|| {
+                    (firing_hex != dest)
+                        .then(|| self.ai_attack_from(idx, firing_hex, fog))
+                        .flatten()
+                })
             } else {
-                self.ai_attack_from(idx, dest, fog)
+                self.ai_attack_from(idx, firing_hex, fog)
             };
             self.units[idx].planned_attack = attack;
         }
@@ -1609,7 +1616,7 @@ impl GameState {
     /// Troop `idx`, sent to clear `den` with a force not all gathered yet,
     /// steps as near the den on foot as it can while staying out of the
     /// reach of its animals (and of any den its side leaves alone), and
-    /// attacks any enemy in range of where it ends up.
+    /// attacks any enemy in range of its firing position.
     fn gather_at_den(
         &mut self,
         idx: usize,
@@ -1631,8 +1638,13 @@ impl GameState {
         let mut options: Vec<Hex> = known.out_of_reach(reachable, Some(den));
         options.sort_by_key(|h| (h.q, h.r));
         let dest = self.step_toward(den.pos, pos, &options, known, floods);
+        let firing_hex = if super::turn::moves_before_attacking(unit.unit_type) {
+            dest
+        } else {
+            pos
+        };
         self.units[idx].planned_move = (dest != pos).then_some(dest);
-        self.units[idx].planned_attack = self.ai_attack_from(idx, dest, &known.fog);
+        self.units[idx].planned_attack = self.ai_attack_from(idx, firing_hex, &known.fog);
     }
 
     /// Searches outward from `start` ring by ring (each the hexes one more
@@ -1650,23 +1662,25 @@ impl GameState {
         }
         let mut ring = vec![start];
         let mut last_ring: Vec<Hex> = Vec::new();
+        let mut next = Vec::new();
         while !ring.is_empty() || !last_ring.is_empty() {
             if let Some(hex) = pick(&ring, &last_ring) {
                 return Some(hex);
             }
-            let mut next = Vec::new();
+            next.clear();
             for &hex in &ring {
                 for neighbor in hex.neighbors() {
-                    if self.ai_step(hex, neighbor, known) {
-                        let i = self.grid.index(neighbor).expect("on the grid");
-                        if !seen[i] {
-                            seen[i] = true;
-                            next.push(neighbor);
-                        }
+                    if let Some(i) = self.grid.index(neighbor)
+                        && !seen[i]
+                        && self.ai_step(hex, neighbor, known)
+                    {
+                        seen[i] = true;
+                        next.push(neighbor);
                     }
                 }
             }
-            last_ring = std::mem::replace(&mut ring, next);
+            std::mem::swap(&mut last_ring, &mut ring);
+            std::mem::swap(&mut ring, &mut next);
         }
         None
     }
@@ -1945,6 +1959,10 @@ impl GameState {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "ai/attack_tests.rs"]
+mod attack_tests;
 
 #[cfg(test)]
 mod tests {
