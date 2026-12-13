@@ -33,3 +33,23 @@ Filter for `outcome=city_conquest` to count wins by the `winner` column
 (count each match once). A `turn_limit` result has no winner. Compare
 city count, population, and units at the cap to see where stalemates favored
 one side without counting those matches as wins.
+
+## Investigating a match
+
+```powershell
+.\target\release\vulkan_engine.exe simulate --scenario cities --games 1 --trace 2> cities.log
+.\target\release\vulkan_engine.exe simulate --scenario cities --games 1 --trace --reverse-planning 2> cities-reversed.log
+.\target\release\vulkan_engine.exe simulate --scenario world --world-sides 2 --games 12 --turns 600 --seed 42 > world.csv
+```
+
+The trace shows unit positions and planned orders, the normal combat and
+economy log, city ownership and command post health after each turn, and
+time spent setting up, planning, and updating turns. Set `RUST_LOG=off`
+to suppress the gameplay log when measuring phase timings. Trace mode is
+limited to one match so logs stay readable.
+
+`--reverse-planning` changes the order in which the bots make decisions.
+Combat still uses the normal simultaneous steps by unit type. Use
+`--world-sides` to set the number of players on a generated World map.
+With two sides, both seats use the selected policies and there are no
+additional standard bots.

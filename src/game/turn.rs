@@ -20,16 +20,9 @@ pub(super) enum Phase {
     Attack,
 }
 
-/// When each unit type moves and attacks within a turn:
-/// - Scouts move first, slipping away before anyone else acts, and poke in
-///   alongside the ranged volley.
-/// - Cavalry moves before anyone attacks, so it can't be caught mid-charge.
-/// - Ranged fires before melee closes in, then repositions (shoot, then move).
-/// - Melee moves and fights in the middle, screening for ranged and siege.
-///   Pikemen move and fight just after it, bracing the line.
-/// - Siege is slow: it moves and fires last, and may die before it acts.
-/// - Animals (`animals.rs`) act beside their like: wolves after cavalry,
-///   bears after melee.
+/// Scouts slip away first, cavalry moves before attacks, and ranged units
+/// shoot before repositioning. Pikemen follow melee, siege acts late, and
+/// wolves and bears follow cavalry and melee respectively.
 pub(super) const RESOLUTION_ORDER: [(UnitType, Phase); 24] = [
     (UnitType::Scout, Phase::Move),
     (UnitType::Cavalry, Phase::Move),
@@ -97,10 +90,12 @@ impl GameState {
         !self.pending_steps.is_empty() || self.waiting_for_peers()
     }
 
-    /// Plans every AI team's turn, then queues every step for `update` to
-    /// play out.
-    /// Called after the player explicitly ends planning.
+    /// Plans the AI teams and queues every resolution step for `update`.
     pub(super) fn resolve_turn(&mut self) {
+        self.resolve_turn_with_bot_order(false);
+    }
+
+    pub(super) fn resolve_turn_with_bot_order(&mut self, reverse: bool) {
         if !self.pending_steps.is_empty() {
             return;
         }
@@ -115,7 +110,11 @@ impl GameState {
         self.disband_armed = None;
         self.queue_replace_armed = None;
 
-        for team in self.ai_teams() {
+        let mut teams = self.ai_teams();
+        if reverse {
+            teams.reverse();
+        }
+        for team in teams {
             self.plan_ai_turn(team);
         }
         self.end_broken_alerts();
