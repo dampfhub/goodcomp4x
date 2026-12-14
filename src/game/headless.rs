@@ -9,43 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use super::{GameState, Scenario, Team};
 
-/// Strategy variants for headless experiments.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum BotPolicy {
-    #[default]
-    Standard,
-    MeleeFirst,
-    RangedFirst,
-    ExpandEarly,
-    GrowFirst,
-    SiegeFirst,
-}
-
-impl BotPolicy {
-    pub(super) fn prefer_ranged(self, standard: bool) -> bool {
-        match self {
-            Self::MeleeFirst => false,
-            Self::RangedFirst => true,
-            _ => standard,
-        }
-    }
-
-    pub(super) fn settle_at(self, standard: usize) -> usize {
-        match self {
-            Self::ExpandEarly => standard - 1,
-            Self::GrowFirst => standard + 2,
-            _ => standard,
-        }
-    }
-
-    pub(super) fn siege_share(self, standard: usize) -> usize {
-        if self == Self::SiegeFirst {
-            2
-        } else {
-            standard
-        }
-    }
-}
+pub(super) use super::ai::BotPolicy;
 
 const USAGE: &str = "\
 Usage: vulkan_engine simulate [OPTIONS]
@@ -56,7 +20,9 @@ Usage: vulkan_engine simulate [OPTIONS]
   --jobs N        worker threads (default available CPU parallelism)
   --scenario NAME scenario (default cities)
   --blue POLICY   first policy: standard, melee-first, ranged-first
-                  or expand-early, grow-first, siege-first
+                  expand-early, grow-first, siege-first, land-grab,
+                  armed-expansion, industrial-defense, adaptive-expansion,
+                  frontier-mobilization, selective-expansion
   --red POLICY    second policy (same choices, default standard)
   --paired        use each seed twice, swapping Blue and Red (even --games)
   --world-sides N number of sides in World (2-7; default varies by seed)
@@ -111,6 +77,12 @@ fn policy(name: &str) -> Result<BotPolicy> {
         "expand-early" => BotPolicy::ExpandEarly,
         "grow-first" => BotPolicy::GrowFirst,
         "siege-first" => BotPolicy::SiegeFirst,
+        "land-grab" => BotPolicy::LandGrab,
+        "armed-expansion" => BotPolicy::ArmedExpansion,
+        "industrial-defense" => BotPolicy::IndustrialDefense,
+        "adaptive-expansion" => BotPolicy::AdaptiveExpansion,
+        "frontier-mobilization" => BotPolicy::FrontierMobilization,
+        "selective-expansion" => BotPolicy::SelectiveExpansion,
         _ => bail!("unknown bot policy {name:?}"),
     })
 }
@@ -123,6 +95,12 @@ fn policy_name(policy: BotPolicy) -> &'static str {
         BotPolicy::ExpandEarly => "expand-early",
         BotPolicy::GrowFirst => "grow-first",
         BotPolicy::SiegeFirst => "siege-first",
+        BotPolicy::LandGrab => "land-grab",
+        BotPolicy::ArmedExpansion => "armed-expansion",
+        BotPolicy::IndustrialDefense => "industrial-defense",
+        BotPolicy::AdaptiveExpansion => "adaptive-expansion",
+        BotPolicy::FrontierMobilization => "frontier-mobilization",
+        BotPolicy::SelectiveExpansion => "selective-expansion",
     }
 }
 

@@ -36,6 +36,25 @@ which basic Barracks troop it tries first. `expand-early` and `grow-first`
 change the population threshold for training settlers from 4 to 3 or 6.
 `siege-first` raises the permitted share of siege troops from one in
 three to one in two, with the usual price and enemy city checks.
+
+Compound policies also change how the AI spends and reacts to contact:
+
+- `land-grab` settles at population 3, prioritizes wood once it reaches
+  that size, and puts Canneries and Mills ahead of military support
+  buildings. A safe city can defer new troop orders to afford a settler.
+- `armed-expansion` settles at 3 once it has a troop, funds troops in
+  parallel, and researches siege first once research begins.
+- `industrial-defense` waits until population 6 and three troops to
+  settle. It favors metal, Melee, and hospitals near damaged troops.
+- `adaptive-expansion` follows siege research like armed expansion, but
+  settles at 3 in safety and waits until 6 when the city sees a nearby
+  enemy and the side has fewer than two troops.
+- `frontier-mobilization` keeps the adaptive settlement rule but moves
+  siege research to the point when an enemy city is known. Threatened
+  cities favor metal, while safer ones favor food.
+- `selective-expansion` pushes for three cities before raising the
+  settlement threshold to 6. After enemy cities are known, its cities
+  of population 4 and above favor metal and its research favors siege.
 With `--paired`, each seed runs twice with the two policies on opposite sides.
 The World scenario can have more than two sides, with standard bots in the
 other seats. The Cities scenario gives a two-sided matchup.
