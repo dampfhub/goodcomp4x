@@ -432,15 +432,7 @@ impl GameState {
             .zip(&dests)
             .map(|(&i, &dest)| {
                 let unit = &self.units[i];
-                let open = self
-                    .reachable_hexes_by(unit.pos, unit.stats().move_range.max(1), |a, b| {
-                        if unit.is_naval() {
-                            self.grid.contains(b) && self.grid.terrain(b).is_water()
-                        } else {
-                            self.can_step(a, b, unit.team)
-                        }
-                    })
-                    .contains(&dest)
+                let open = self.can_reach_move(unit, dest)
                     || self.rail_transfer_available(unit.pos, dest, unit.team, None);
                 if !open {
                     log::info!(

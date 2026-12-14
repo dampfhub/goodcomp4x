@@ -102,3 +102,6 @@ additional standard bots.
 
 See the [World bot strategy study](world-strategy-study.md) for paired
 benchmarks and the Cities opening investigation.
+
+See the [World conquest study](world-conquest-study.md) for longer match
+results, throughput checks, and the city capture blockage.
