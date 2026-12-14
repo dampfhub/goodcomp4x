@@ -105,3 +105,22 @@ benchmarks and the Cities opening investigation.
 
 See the [World conquest study](world-conquest-study.md) for longer match
 results, throughput checks, and the city capture blockage.
+
+## Scaling tournament runs
+
+On an 8-core, 16-thread Ryzen 7 5800X3D, a release batch of 128 paired
+two-side World matches (seed 71000, 60-turn cap) took 8.03–10.02 s
+with one worker, 1.49–1.54 s with eight, and 1.07 s with sixteen.
+All worker counts produced identical CSV. Use several worker counts on
+your own workload before choosing one, then distribute independent shards
+across machines if one machine is too slow.
+
+A GPU experiment should start with a measured bottleneck, such as batched
+sight or path queries, and include board packing and CPU/GPU transfers in
+its timing. Existing World traces put substantial time in both planning
+and turn resolution. Even making the entire planning phase free would
+not deliver a 10x speedup in those traces. A larger gain on one machine
+would require changes across multiple phases and keeping much more board
+state on the device, which risks maintaining a second rules engine.
+Use fixed seeds and turn fingerprints to check any prototype against the
+production resolver. See [NVIDIA's guide to minimizing transfers](https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#data-transfer-between-host-and-device).
