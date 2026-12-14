@@ -19,6 +19,17 @@ match IDs and keep both matches of a paired seed together. Concatenate the
 CSV rows in shard order, keeping only the first header. Shards can also
 be run separately on one machine to save completed batches as you go.
 
+The shard driver saves completed CSVs and skips them on retry. Use `1/1`
+on one computer, or assign `1/2` and `2/2` to two computers with the same
+release binary and options. Keep each machine's output directory local,
+then collect the CSVs. The manifest records the executable hash and
+arguments. If a terminated driver leaves a `.lock` file, remove it only
+after confirming that shard's simulator process has stopped.
+
+```powershell
+node tools/sim-shards.mjs .\target\release\vulkan_engine.exe .\results 8 1/1 -- --scenario world --world-sides 2 --games 512 --turns 500 --seed 81000 --paired
+```
+
 ```powershell
 .\target\release\vulkan_engine.exe simulate --scenario world --world-sides 2 --games 10000 --turns 120 --seed 1000 --paired --blue expand-early --red standard --shard 1/10 > shard-01.csv
 ```
@@ -28,6 +39,28 @@ match. Use it when comparing worker counts or verifying an optimization
 against another build of the same toolchain. It uses the multiplayer
 checksum and covers more state than the result columns. It adds work on
 every turn, so omit it when measuring ordinary batch throughput.
+
+### Balance sweeps
+
+The release executable can change one or more simulation parameters without
+recompiling. All four flags accept whole percentages from 25 through 400,
+default to 100, and apply to every side in the batch. The runner prints
+the effective percentages to stderr. Keep that log with the CSV.
+
+| Flag | What it scales |
+| --- | --- |
+| `--damage-pct` | Damage from the shared combat formula, including interior combat and retaliation |
+| `--health-pct` | Base unit maximum and starting HP, including animals and interior copies |
+| `--yield-pct` | Each raw tile good after bonuses, rounded to a whole good before delivery. City center income is separate. |
+| `--work-pct` | Work per turn on city and Barracks queues, rounded to a whole work unit. Worker jobs and research are separate. |
+
+Use the same seed range, policies, sides and cap for control and treatment.
+Keep the two seats paired and score conquests independently from capped
+games. For example, compare this with a run that omits `--damage-pct 125`:
+
+```powershell
+cargo run --release -- simulate --scenario world --world-sides 2 --games 100 --turns 500 --seed 82000 --paired --blue frontier-mobilization --red expand-early --damage-pct 125 > damage.csv
+```
 
 `--conquest-stats` appends match-wide capture count, the last capture's
 turn (zero if none), and breached city turns. A city contributes one

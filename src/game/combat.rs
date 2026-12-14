@@ -41,7 +41,7 @@ pub fn damage(attacker: &Unit, target: &Unit, defense_multiplier: f32) -> f32 {
 /// defense already includes its fortification, so terrain does not modify it
 /// again.
 pub fn damage_against(attack: f32, defense: f32) -> f32 {
-    (30.0 * ((attack - defense) * 0.04).exp()).clamp(1.0, 100.0)
+    super::headless::balance::damage((30.0 * ((attack - defense) * 0.04).exp()).clamp(1.0, 100.0))
 }
 
 /// The share of `attacker`'s damage that reaches `defender` across the

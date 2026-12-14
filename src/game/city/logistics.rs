@@ -100,7 +100,11 @@ impl GameState {
         };
         let (extra_food, extra_wood, extra_metal) =
             self.grid.special(hex).map_or((0, 0, 0), |s| s.bonus());
-        (food + extra_food, wood + extra_wood, metal + extra_metal)
+        crate::game::headless::balance::tile_yields((
+            food + extra_food,
+            wood + extra_wood,
+            metal + extra_metal,
+        ))
     }
 
     pub(in crate::game) fn routes(&self, city: usize) -> Routes {

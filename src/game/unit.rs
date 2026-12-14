@@ -148,7 +148,7 @@ impl UnitType {
             UnitType::Bear => (130.0, 28.0, 20.0, 1, 1),
         };
         UnitStats {
-            max_hp,
+            max_hp: super::headless::balance::health(max_hp),
             attack,
             defense,
             move_range,

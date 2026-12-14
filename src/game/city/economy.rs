@@ -730,11 +730,11 @@ impl GameState {
     /// speeding builds, a quarter turn per whole point of `production` (in
     /// quarters).
     pub(in crate::game) fn work_rate(&self, production: i32) -> i32 {
-        if self.production_speedup {
+        crate::game::headless::balance::work(if self.production_speedup {
             WORK_PER_TURN + production.max(0) / 4
         } else {
             WORK_PER_TURN
-        }
+        })
     }
 
     /// Turns until item `index` of one of `city`'s queues is done at this
