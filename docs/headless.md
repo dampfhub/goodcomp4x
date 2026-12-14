@@ -13,6 +13,22 @@ available CPU threads. Use `--jobs` to limit concurrency. It writes CSV in
 match order to stdout and reports elapsed time and throughput on stderr.
 Changing the thread count does not change the results.
 
+For large runs, give every machine the same executable and match options,
+and a different `--shard N/M` value. Shards cover contiguous ranges of
+match IDs and keep both matches of a paired seed together. Concatenate the
+CSV rows in shard order, keeping only the first header. Shards can also
+be run separately on one machine to save completed batches as you go.
+
+```powershell
+.\target\release\vulkan_engine.exe simulate --scenario world --world-sides 2 --games 10000 --turns 120 --seed 1000 --paired --blue expand-early --red standard --shard 1/10 > shard-01.csv
+```
+
+`--fingerprint` adds a cumulative checksum of the resolved turns to each
+match. Use it when comparing worker counts or verifying an optimization
+against another build of the same toolchain. It uses the multiplayer
+checksum and covers more state than the result columns. It adds work on
+every turn, so omit it when measuring ordinary batch throughput.
+
 The runner uses the live game's scenario setup, AI planner, and turn resolver.
 Every seat is controlled by the AI, including during city assaults.
 `standard` is the ordinary AI. `melee-first` and `ranged-first` change

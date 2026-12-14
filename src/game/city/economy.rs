@@ -743,7 +743,7 @@ impl GameState {
         let (_, progress, work) = self.lane_item(city, lane, index);
         let rate = match lane {
             Lane::City => self.work_rate(self.income(city).production()),
-            Lane::Barracks => self.work_rate(self.barracks_income(city)),
+            Lane::Barracks => self.barracks_work_rate(city),
         };
         ((work - progress).max(0) + rate - 1) / rate
     }

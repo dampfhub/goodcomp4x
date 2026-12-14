@@ -395,7 +395,7 @@ impl GameState {
             .map(|i| {
                 (
                     self.work_rate(income[i].production()),
-                    self.work_rate(self.barracks_income(i)),
+                    self.barracks_work_rate(i),
                 )
             })
             .collect();

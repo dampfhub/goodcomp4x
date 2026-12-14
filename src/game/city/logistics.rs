@@ -1,6 +1,9 @@
 //! Logistics: delivery routes from a city or a placed building, how much of a
 //! worked tile's yield each route delivers, and the resulting income.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use super::{Building, Stock};
 use crate::game::GameState;
 use crate::game::fast_hash::{HashMap, HashSet};
@@ -142,16 +145,12 @@ impl GameState {
             return result;
         }
         result.costs.insert(origin, 0);
-        let mut visited = HashSet::default();
-        loop {
-            let next = result
-                .costs
-                .iter()
-                .filter(|(h, _)| !visited.contains(*h))
-                .min_by_key(|(h, c)| (**c, h.q, h.r))
-                .map(|(h, c)| (*h, *c));
-            let Some((hex, cost)) = next else { break };
-            visited.insert(hex);
+        let mut pending = BinaryHeap::from([Reverse((0, origin.q, origin.r))]);
+        while let Some(Reverse((cost, q, r))) = pending.pop() {
+            let hex = Hex::new(q, r);
+            if result.costs[&hex] != cost || cost == MAX_ROUTE_COST {
+                continue;
+            }
             // Goods come in from water tiles but never travel across them.
             if self.grid.terrain(hex).is_water() {
                 continue;
@@ -170,10 +169,19 @@ impl GameState {
                 if total <= MAX_ROUTE_COST && result.costs.get(&n).is_none_or(|old| total < *old) {
                     result.costs.insert(n, total);
                     result.toward_origin.insert(n, hex);
+                    pending.push(Reverse((total, n.q, n.r)));
                 }
             }
         }
         result
+    }
+
+    pub(in crate::game) fn barracks_work_rate(&self, city: usize) -> i32 {
+        if self.production_speedup {
+            self.work_rate(self.barracks_income(city))
+        } else {
+            self.work_rate(0)
+        }
     }
 
     pub(in crate::game) fn barracks_income(&self, city: usize) -> i32 {
@@ -181,6 +189,13 @@ impl GameState {
         let Some(barracks) = c.barracks else {
             return 0;
         };
+        if !c
+            .clusters
+            .iter()
+            .any(|cluster| cluster.manager.distance(barracks) == 1)
+        {
+            return 0;
+        }
         let routes = self.routes_from(c.team, barracks);
         // Each cluster whose manager is beside the Barracks (no citizen
         // works a building's tile, so beside it will do) adds its tiles'.

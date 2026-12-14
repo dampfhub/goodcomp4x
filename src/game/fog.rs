@@ -24,6 +24,10 @@
 
 use std::sync::Arc;
 
+#[path = "fog/sighting_index.rs"]
+mod sighting_index;
+use sighting_index::SightingIndex;
+
 use super::GameState;
 use super::city::{BARRACKS_MAX_HP, Building, Routes};
 use super::fast_hash::{HashMap, HashSet};
@@ -158,9 +162,10 @@ impl GameState {
     /// side's turn on it.
     pub(super) fn side_fog(&mut self, team: Team) -> Fog {
         let visible = self.side_sight(team);
+        let index = SightingIndex::new(self, team);
         let sightings: Vec<(Hex, Sighting)> = visible
             .iter()
-            .map(|&hex| (hex, self.sighting(hex, team)))
+            .map(|&hex| (hex, self.sighting(hex, &index)))
             .collect();
         // Shared with any copy of the game (a savestate, a network turn's
         // start) until it changes.
@@ -253,7 +258,10 @@ impl GameState {
             for dq in -range..=range {
                 for dr in (-range).max(-dq - range)..=range.min(-dq + range) {
                     let hex = Hex::new(from.q + dq, from.r + dr);
-                    if self.grid.contains(hex) && self.in_line_of_sight(from, hex) {
+                    if self.grid.contains(hex)
+                        && !seen.contains(&hex)
+                        && self.in_line_of_sight(from, hex)
+                    {
                         seen.insert(hex);
                     }
                 }
@@ -294,35 +302,13 @@ impl GameState {
     }
 
     /// `hex` as it is right now, for `viewer`'s memory.
-    fn sighting(&self, hex: Hex, viewer: Team) -> Sighting {
-        let city = self
-            .cities
-            .iter()
-            .find(|c| c.pos == hex)
-            .map(|c| SeenBuilding {
-                team: c.team,
-                id: c.id,
-                health: 1.0,
-                population: c.population,
-            });
-        let barracks = self
-            .cities
-            .iter()
-            .find(|c| c.barracks == Some(hex))
-            .map(|c| SeenBuilding {
-                team: c.team,
-                id: c.id,
-                health: c.barracks_hp / BARRACKS_MAX_HP,
-                population: 0,
-            });
+    fn sighting(&self, hex: Hex, index: &SightingIndex) -> Sighting {
+        let city = index.cities.get(&hex).copied();
         Sighting {
             turn: self.turn,
-            enemy_unit: self
-                .units
-                .iter()
-                .any(|u| u.pos == hex && u.team != viewer && !u.is_animal()),
+            enemy_unit: index.enemies.contains(&hex),
             city,
-            barracks,
+            barracks: index.barracks.get(&hex).copied(),
             site: self.sites.get(&hex).map(|s| (s.label, s.team)),
             road: self.roads.contains(&hex),
             structure: self.structures.get(&hex).copied(),
@@ -331,15 +317,14 @@ impl GameState {
                 .into_iter()
                 .filter_map(|n| Some((n, *self.barriers.get(&edge(hex, n))?)))
                 .collect(),
-            yields: self.raw_yield(hex),
-            ruin: self.ruin_at(hex).is_some(),
-            den: self.den_at(hex).map(|d| d.kind),
-            construction: self
-                .field_workers
-                .iter()
-                .filter(|w| w.pos == hex)
-                .filter_map(|w| self.others_construction(w, viewer))
-                .collect(),
+            yields: if city.is_some() {
+                (2, 1, 0)
+            } else {
+                self.tile_goods(hex)
+            },
+            ruin: index.ruins.contains(&hex),
+            den: index.dens.get(&hex).copied(),
+            construction: index.construction.get(&hex).cloned().unwrap_or_default(),
         }
     }
 
@@ -559,8 +544,9 @@ impl GameState {
         if !self.fog_of_war {
             return;
         }
+        let index = SightingIndex::new(self, self.local_team);
         for hex in self.visible_hexes() {
-            let sighting = self.sighting(hex, self.local_team);
+            let sighting = self.sighting(hex, &index);
             self.memory.insert(hex, sighting);
         }
     }

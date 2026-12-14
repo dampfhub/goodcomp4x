@@ -1,6 +1,7 @@
 //! Batch bot matches using the same state, planning and playback as the game.
 
 use std::io::{self, BufWriter, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -61,6 +62,8 @@ Usage: vulkan_engine simulate [OPTIONS]
   --world-sides N number of sides in World (2-7; default varies by seed)
   --reverse-planning  plan bot turns in reverse side order
   --trace         log combat, city state and timing for one match (--games 1)
+  --fingerprint   append a cumulative turn checksum to the CSV for parity checks
+  --shard N/M     run shard N of M (1-based), keeping paired seeds together
 
 CSV goes to stdout and throughput to stderr. Other sides use standard.";
 
@@ -76,6 +79,8 @@ struct Options {
     world_sides: Option<usize>,
     reverse_planning: bool,
     trace: bool,
+    fingerprint: bool,
+    shard: (usize, usize),
 }
 
 impl Default for Options {
@@ -92,6 +97,8 @@ impl Default for Options {
             world_sides: None,
             reverse_planning: false,
             trace: false,
+            fingerprint: false,
+            shard: (1, 1),
         }
     }
 }
@@ -135,12 +142,16 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 options.trace = true;
                 continue;
             }
+            "--fingerprint" => {
+                options.fingerprint = true;
+                continue;
+            }
             "--reverse-planning" => {
                 options.reverse_planning = true;
                 continue;
             }
             "--games" | "--turns" | "--seed" | "--jobs" | "--scenario" | "--blue" | "--red"
-            | "--world-sides" => {}
+            | "--world-sides" | "--shard" => {}
             _ => bail!("unknown simulation option {flag:?}; see simulate --help"),
         }
         let value = args
@@ -156,6 +167,13 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--blue" => options.blue = policy(&value)?,
             "--red" => options.red = policy(&value)?,
             "--world-sides" => options.world_sides = Some(value.parse().with_context(invalid)?),
+            "--shard" => {
+                let (index, count) = value.split_once('/').with_context(invalid)?;
+                options.shard = (
+                    index.parse().with_context(invalid)?,
+                    count.parse().with_context(invalid)?,
+                );
+            }
             _ => unreachable!(),
         }
     }
@@ -172,6 +190,11 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
         "combat has no cities or settlers; choose a city conquest scenario"
     );
     let seeds = options.games / if options.paired { 2 } else { 1 };
+    let (shard, shards) = options.shard;
+    ensure!(
+        shard > 0 && shard <= shards && shards <= seeds,
+        "--shard requires 1 <= N <= M <= number of seeds"
+    );
     ensure!(
         options.seed.checked_add((seeds - 1) as u64).is_some(),
         "seed range overflows u64"
@@ -228,6 +251,7 @@ fn play(options: &Options, index: usize) -> (String, u32) {
     let setup = start.elapsed();
     let mut planning = Duration::ZERO;
     let mut resolving = Duration::ZERO;
+    let mut fingerprint = 0_u64;
 
     let mut ever_owned_city = [false; Team::ALL.len()];
     let (sides, outcome, winner) = loop {
@@ -289,6 +313,9 @@ fn play(options: &Options, index: usize) -> (String, u32) {
                 }
                 let start = options.trace.then(Instant::now);
                 game.update(0.0);
+                if options.fingerprint {
+                    fingerprint = fingerprint.rotate_left(7) ^ game.checksum();
+                }
                 if let Some(start) = start {
                     resolving += start.elapsed();
                 }
@@ -302,7 +329,7 @@ fn play(options: &Options, index: usize) -> (String, u32) {
     let mut rows = String::new();
     for (team, side) in Team::ALL.into_iter().zip(sides) {
         let policy = game.bot_policies[team.index()];
-        writeln!(
+        write!(
             rows,
             "{},{seed},{},{},{outcome},{winner},{team:?},{},{},{},{}",
             index + 1,
@@ -314,25 +341,38 @@ fn play(options: &Options, index: usize) -> (String, u32) {
             side.units,
         )
         .expect("writing to a String cannot fail");
+        if options.fingerprint {
+            write!(rows, ",{fingerprint:016x}").expect("writing to a String cannot fail");
+        }
+        rows.push('\n');
     }
     (rows, game.turn)
 }
 
 fn batch(options: &Options) -> Result<()> {
     let start = Instant::now();
-    let jobs = options.jobs.min(options.games);
+    let (shard, shards) = options.shard;
+    let matches_per_seed = if options.paired { 2 } else { 1 };
+    let seeds = options.games / matches_per_seed;
+    let first = (seeds / shards * (shard - 1) + (shard - 1).min(seeds % shards)) * matches_per_seed;
+    let games = (seeds / shards + usize::from(shard <= seeds % shards)) * matches_per_seed;
+    let jobs = options.jobs.min(games);
+    let next = AtomicUsize::new(0);
     let results = thread::scope(|scope| {
         let workers: Vec<_> = (0..jobs)
-            .map(|job| {
+            .map(|_| {
+                let next = &next;
                 thread::Builder::new().spawn_scoped(scope, move || {
-                    (job..options.games)
-                        .step_by(jobs)
-                        .map(|index| (index, play(options, index)))
-                        .collect::<Vec<_>>()
+                    std::iter::from_fn(|| {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        (index < games).then(|| first + index)
+                    })
+                    .map(|index| (index, play(options, index)))
+                    .collect::<Vec<_>>()
                 })
             })
             .collect::<io::Result<_>>()?;
-        let mut results = Vec::with_capacity(options.games);
+        let mut results = Vec::with_capacity(games);
         for worker in workers {
             results.extend(
                 worker
@@ -347,7 +387,12 @@ fn batch(options: &Options) -> Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     writeln!(
         out,
-        "match,seed,scenario,turns,outcome,winner,side,policy,cities,population,units"
+        "match,seed,scenario,turns,outcome,winner,side,policy,cities,population,units{}",
+        if options.fingerprint {
+            ",fingerprint"
+        } else {
+            ""
+        }
     )?;
     let mut turns = 0_u64;
     for (_, (rows, count)) in results {
@@ -357,9 +402,9 @@ fn batch(options: &Options) -> Result<()> {
     out.flush()?;
     let seconds = start.elapsed().as_secs_f64();
     eprintln!(
-        "{} matches, {turns} turns, {jobs} workers in {seconds:.2}s ({:.1} matches/s)",
-        options.games,
-        options.games as f64 / seconds
+        "{games} matches, {turns} turns, {jobs} workers in {seconds:.2}s ({:.1} matches/s, {:.1} turns/s)",
+        games as f64 / seconds,
+        turns as f64 / seconds
     );
     Ok(())
 }
