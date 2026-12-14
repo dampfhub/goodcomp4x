@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use super::{GameState, Scenario, Team};
 
 pub(super) use super::ai::BotPolicy;
+pub(super) mod balance;
 
 const USAGE: &str = "\
 Usage: vulkan_engine simulate [OPTIONS]
@@ -31,6 +32,11 @@ Usage: vulkan_engine simulate [OPTIONS]
   --fingerprint   append a cumulative turn checksum to the CSV for parity checks
   --conquest-stats  append capture count, last capture turn, and breached city turns
   --shard N/M     run shard N of M (1-based), keeping paired seeds together
+  --damage-pct N  scale combat damage (default 100)
+  --health-pct N  scale unit max and starting HP (default 100)
+  --yield-pct N   scale tile yields (default 100)
+  --work-pct N    scale city and Barracks work per turn (default 100)
+                  balance percentages accept whole values from 25 to 400
 
 CSV goes to stdout and throughput to stderr. Other sides use standard.";
 
@@ -49,6 +55,7 @@ struct Options {
     fingerprint: bool,
     conquest_stats: bool,
     shard: (usize, usize),
+    balance: balance::Balance,
 }
 
 impl Default for Options {
@@ -68,6 +75,7 @@ impl Default for Options {
             fingerprint: false,
             conquest_stats: false,
             shard: (1, 1),
+            balance: balance::Balance::default(),
         }
     }
 }
@@ -136,7 +144,8 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 continue;
             }
             "--games" | "--turns" | "--seed" | "--jobs" | "--scenario" | "--blue" | "--red"
-            | "--world-sides" | "--shard" => {}
+            | "--world-sides" | "--shard" | "--damage-pct" | "--health-pct" | "--yield-pct"
+            | "--work-pct" => {}
             _ => bail!("unknown simulation option {flag:?}; see simulate --help"),
         }
         let value = args
@@ -152,6 +161,18 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--blue" => options.blue = policy(&value)?,
             "--red" => options.red = policy(&value)?,
             "--world-sides" => options.world_sides = Some(value.parse().with_context(invalid)?),
+            "--damage-pct" => {
+                options.balance.damage = balance::percent(&value).with_context(invalid)?
+            }
+            "--health-pct" => {
+                options.balance.health = balance::percent(&value).with_context(invalid)?
+            }
+            "--yield-pct" => {
+                options.balance.yields = balance::percent(&value).with_context(invalid)?
+            }
+            "--work-pct" => {
+                options.balance.work = balance::percent(&value).with_context(invalid)?
+            }
             "--shard" => {
                 let (index, count) = value.split_once('/').with_context(invalid)?;
                 options.shard = (
@@ -351,6 +372,15 @@ fn play(options: &Options, index: usize) -> (String, u32) {
 }
 
 fn batch(options: &Options) -> Result<()> {
+    let balance::Balance {
+        damage,
+        health,
+        yields,
+        work,
+    } = options.balance;
+    eprintln!(
+        "balance percentages: damage={damage} health={health} tile_yields={yields} work={work}"
+    );
     let start = Instant::now();
     let (shard, shards) = options.shard;
     let matches_per_seed = if options.paired { 2 } else { 1 };
@@ -364,12 +394,14 @@ fn batch(options: &Options) -> Result<()> {
             .map(|_| {
                 let next = &next;
                 thread::Builder::new().spawn_scoped(scope, move || {
-                    std::iter::from_fn(|| {
-                        let index = next.fetch_add(1, Ordering::Relaxed);
-                        (index < games).then(|| first + index)
+                    balance::with_balance(options.balance, || {
+                        std::iter::from_fn(|| {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            (index < games).then(|| first + index)
+                        })
+                        .map(|index| (index, play(options, index)))
+                        .collect::<Vec<_>>()
                     })
-                    .map(|index| (index, play(options, index)))
-                    .collect::<Vec<_>>()
                 })
             })
             .collect::<io::Result<_>>()?;
