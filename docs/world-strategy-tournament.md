@@ -54,3 +54,44 @@ Each row used 128 paired seeds and a 160-turn cap. Frontier mobilization
 held more cities than both opponents with a positive conquest record.
 Selective expansion traded territory for a small conquest edge against
 the benchmark, then lost ground against frontier mobilization.
+
+## Holdout
+
+The two-side holdout used 256 paired seeds from 52000 through 52255
+and a 220-turn cap. Frontier mobilization's conquest margin over expand
+early was 1.56 percentage points. A 95% interval from resampling whole
+seed pairs was -0.78 to +3.91 points. That margin is too uncertain to
+justify replacing the default.
+
+| Policy | Opponent | Wins | Losses | Caps | Mean city difference |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Frontier mobilization | Expand early | 38 | 30 | 444 | -0.33 |
+| Land grab | Expand early | 26 | 31 | 455 | -0.63 |
+| Selective expansion | Expand early | 36 | 34 | 442 | -1.95 |
+| Frontier mobilization | Standard | 12 | 11 | 233 | +1.11 |
+
+The standard comparison used 128 separate paired seeds starting at 54000
+and a 180-turn cap. Frontier mobilization had a territorial advantage
+over standard and a nearly even conquest record. Selective expansion's
+much lower city count argues against a blanket pause after the third city.
+
+Two five-side matchups used 128 paired seeds starting at 53000 and a
+180-turn cap. The three other seats used standard. All 512 matches hit
+the cap. Against its focal opponent, frontier mobilization averaged
+0.20 fewer cities and land grab averaged 0.52 fewer than expand early.
+
+Across all 5,184 matches, early expansion remained the most reliable
+territorial plan. Frontier mobilization is the candidate to develop for
+conquest, with its longer two-side results still compatible with a tie.
+Keep both available for future experiments and keep the standard default.
+
+## Reproducing a matchup
+
+```powershell
+cargo run --release -- simulate --scenario world --world-sides 2 --games 512 --turns 220 --seed 52000 --paired --blue frontier-mobilization --red expand-early > matches.csv
+```
+
+Group the CSV by match ID before counting winners, because each match has
+a row for every side slot. Use the policy column to attribute the first
+and second match on each seed after the swap. In games with extra standard
+bots, a win by a third side is a separate outcome.
