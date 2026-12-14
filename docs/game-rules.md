@@ -686,7 +686,9 @@ only).
   The exterior city remains non-attackable.
   A breached post changes its map marker and city panel to show that it is open for occupation.
 - Red's interior fighters defend their own city's post by engaging intruders. When attacking an
-  enemy city they head toward its post. Exterior Red defenders hold contested city gates and can
+  enemy city they head toward its post. Interior bots on the same side reserve different
+  move destinations. Opposing sides can still contest a destination under the simultaneous
+  movement rules. Exterior Red defenders hold contested city gates and can
   attack nearby enemies, so their projected copies stay in the siege.
 - F12 starts a siege practice position with four Blue troops at the Red city's gates (including
   a siege unit) against two Red defenders and the post. Order Blue attacks on the exterior as well

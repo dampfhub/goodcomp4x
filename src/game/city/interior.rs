@@ -9,6 +9,8 @@ use crate::game::terrain::Resource;
 use crate::game::unit::{Team, UnitStats, UnitType, apply_training_upgrade};
 use crate::game::{Camera, GameState, combat};
 
+mod bot;
+
 pub(in crate::game) const CORE_HP: f32 = 80.0;
 const CORE_DEFENSE: f32 = 18.0;
 const CORE_ATTACK: f32 = 12.0;
@@ -403,50 +405,6 @@ impl GameState {
         Some(preview)
     }
 
-    fn plan_interior_ai(&mut self, city: usize) {
-        let owner = self.cities[city].team;
-        let core_breached = self.cities[city].interior.core_hp <= 0.0;
-        let snapshot = self.cities[city].interior.fighters.clone();
-        let humans = self.humans.clone();
-        for fighter in &mut self.cities[city].interior.fighters {
-            if humans.contains(&fighter.team) {
-                continue;
-            }
-            let target = if fighter.team != owner {
-                Some(CENTER)
-            } else {
-                snapshot
-                    .iter()
-                    .filter(|other| other.team != fighter.team)
-                    .min_by_key(|other| (fighter.pos.distance(other.pos), other.source_id))
-                    .map(|other| other.pos)
-            };
-            let Some(target) = target else { continue };
-            let range = fighter.stats().attack_range;
-            if fighter.pos.distance(target) <= range
-                && !(target == CENTER && fighter.team != owner && core_breached)
-            {
-                fighter.planned_attack = Some(target);
-                continue;
-            }
-            let next = fighter
-                .pos
-                .neighbors()
-                .into_iter()
-                .filter(|&h| {
-                    in_bounds(h) && (h != CENTER || fighter.team == owner || core_breached)
-                })
-                .filter(|h| !snapshot.iter().any(|other| other.pos == *h))
-                .min_by_key(|h| (h.distance(target), h.q, h.r));
-            fighter.planned_move = next;
-            if let Some(next) = next
-                && next.distance(target) <= range
-            {
-                fighter.planned_attack = Some(target);
-            }
-        }
-    }
-
     /// Whether the player hears of what happens in `city`'s interior: their
     /// own city, or one in sight.
     fn hears_of_city(&self, city: usize) -> bool {
@@ -694,6 +652,28 @@ impl GameState {
 mod tests {
     use super::*;
     use crate::game::unit::Unit;
+
+    #[test]
+    fn allied_bots_do_not_block_each_other_from_capturing_a_breached_post() {
+        let mut game = GameState::siege_scenario();
+        game.humans.clear();
+        let interior = &mut game.cities[1].interior;
+        interior.core_hp = 0.0;
+        interior
+            .fighters
+            .retain(|fighter| fighter.team == Team::Blue);
+        interior.fighters.truncate(2);
+        assert_eq!(interior.fighters.len(), 2);
+        interior.fighters[0].pos = Hex::new(-1, 0);
+        interior.fighters[1].pos = Hex::new(0, -1);
+
+        game.plan_interior_ai(1);
+        let fighters = &game.cities[1].interior.fighters;
+        assert_eq!(fighters[0].planned_move, Some(CENTER));
+        assert_ne!(fighters[1].planned_move, Some(CENTER));
+        game.resolve_one_interior(1);
+        assert_eq!(game.cities[1].team, Team::Blue);
+    }
 
     /// The siege position with a Red cavalry (id 900, holding and
     /// guarding) on Red's city center as Blue's fighter takes the breached post.
