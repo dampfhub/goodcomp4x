@@ -187,6 +187,10 @@ impl HexGrid {
         self.tiles.len()
     }
 
+    pub(super) fn bounds_half_size(&self) -> (i32, i32) {
+        (self.q_max, self.r_max)
+    }
+
     /// Where `hex` is kept in the flat arrays, if inside the shape's
     /// bounding box.
     pub fn index(&self, hex: Hex) -> Option<usize> {

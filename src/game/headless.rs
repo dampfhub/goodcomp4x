@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 
+use super::fog::sight_cache::{SightCache, VulkanSight};
 use super::{GameState, Scenario, Team};
 
 pub(super) use super::ai::BotPolicy;
@@ -29,6 +30,8 @@ Usage: vulkan_engine simulate [OPTIONS]
   --world-sides N number of sides in World (2-7; default varies by seed)
   --reverse-planning  plan bot turns in reverse side order
   --trace         log combat, city state and timing for one match (--games 1)
+  --sight MODE    experimental visibility: live (default), cpu-cache, vulkan
+  --verify-sight  compare cached rays and every side's visibility to live rules
   --fingerprint   append a cumulative turn checksum to the CSV for parity checks
   --conquest-stats  append capture count, last capture turn, and breached city turns
   --shard N/M     run shard N of M (1-based), keeping paired seeds together
@@ -56,6 +59,16 @@ struct Options {
     conquest_stats: bool,
     shard: (usize, usize),
     balance: balance::Balance,
+    sight: SightMode,
+    verify_sight: bool,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SightMode {
+    #[default]
+    Live,
+    CpuCache,
+    Vulkan,
 }
 
 impl Default for Options {
@@ -76,6 +89,8 @@ impl Default for Options {
             conquest_stats: false,
             shard: (1, 1),
             balance: balance::Balance::default(),
+            sight: SightMode::Live,
+            verify_sight: false,
         }
     }
 }
@@ -131,6 +146,10 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
                 options.trace = true;
                 continue;
             }
+            "--verify-sight" => {
+                options.verify_sight = true;
+                continue;
+            }
             "--fingerprint" => {
                 options.fingerprint = true;
                 continue;
@@ -145,7 +164,7 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             }
             "--games" | "--turns" | "--seed" | "--jobs" | "--scenario" | "--blue" | "--red"
             | "--world-sides" | "--shard" | "--damage-pct" | "--health-pct" | "--yield-pct"
-            | "--work-pct" => {}
+            | "--work-pct" | "--sight" => {}
             _ => bail!("unknown simulation option {flag:?}; see simulate --help"),
         }
         let value = args
@@ -160,6 +179,14 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             "--scenario" => options.scenario = Scenario::from_name(&value).with_context(invalid)?,
             "--blue" => options.blue = policy(&value)?,
             "--red" => options.red = policy(&value)?,
+            "--sight" => {
+                options.sight = match value.as_str() {
+                    "live" => SightMode::Live,
+                    "cpu-cache" => SightMode::CpuCache,
+                    "vulkan" => SightMode::Vulkan,
+                    _ => bail!("{}", invalid()),
+                };
+            }
             "--world-sides" => options.world_sides = Some(value.parse().with_context(invalid)?),
             "--damage-pct" => {
                 options.balance.damage = balance::percent(&value).with_context(invalid)?
@@ -217,6 +244,10 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             .format_timestamp(None)
             .try_init()?;
     }
+    ensure!(
+        !options.verify_sight || options.sight != SightMode::Live,
+        "--verify-sight requires --sight cpu-cache or vulkan"
+    );
     batch(&options)
 }
 
@@ -227,7 +258,7 @@ struct Side {
     units: usize,
 }
 
-fn play(options: &Options, index: usize) -> (String, u32) {
+fn play(options: &Options, index: usize, vulkan: Option<&VulkanSight>) -> Result<(String, u32)> {
     use std::fmt::Write as _;
 
     let (seed, swapped) = if options.paired {
@@ -254,6 +285,17 @@ fn play(options: &Options, index: usize) -> (String, u32) {
     game.settings.turn_transition = false;
     // Frontier reserves a Red scout for the local player in the sandbox.
     game.player_controlled_units.clear();
+    let _sight = if options.sight == SightMode::Live {
+        None
+    } else {
+        Some(
+            SightCache::build(&game, vulkan, options.verify_sight)
+                .with_context(|| {
+                    format!("building sight cache for match {} (seed {seed})", index + 1)
+                })?
+                .activate(),
+        )
+    };
     let setup = start.elapsed();
     let mut planning = Duration::ZERO;
     let mut resolving = Duration::ZERO;
@@ -368,7 +410,7 @@ fn play(options: &Options, index: usize) -> (String, u32) {
         }
         rows.push('\n');
     }
-    (rows, game.turn)
+    Ok((rows, game.turn))
 }
 
 fn batch(options: &Options) -> Result<()> {
@@ -382,6 +424,9 @@ fn batch(options: &Options) -> Result<()> {
         "balance percentages: damage={damage} health={health} tile_yields={yields} work={work}"
     );
     let start = Instant::now();
+    let vulkan = (options.sight == SightMode::Vulkan)
+        .then(VulkanSight::new)
+        .transpose()?;
     let (shard, shards) = options.shard;
     let matches_per_seed = if options.paired { 2 } else { 1 };
     let seeds = options.games / matches_per_seed;
@@ -393,14 +438,15 @@ fn batch(options: &Options) -> Result<()> {
         let workers: Vec<_> = (0..jobs)
             .map(|_| {
                 let next = &next;
+                let vulkan = vulkan.as_ref();
                 thread::Builder::new().spawn_scoped(scope, move || {
                     balance::with_balance(options.balance, || {
                         std::iter::from_fn(|| {
                             let index = next.fetch_add(1, Ordering::Relaxed);
                             (index < games).then(|| first + index)
                         })
-                        .map(|index| (index, play(options, index)))
-                        .collect::<Vec<_>>()
+                        .map(|index| play(options, index, vulkan).map(|result| (index, result)))
+                        .collect::<Result<Vec<_>>>()
                     })
                 })
             })
@@ -410,7 +456,7 @@ fn batch(options: &Options) -> Result<()> {
             results.extend(
                 worker
                     .join()
-                    .map_err(|_| anyhow::anyhow!("simulation worker panicked"))?,
+                    .map_err(|_| anyhow::anyhow!("simulation worker panicked"))??,
             );
         }
         Ok::<_, anyhow::Error>(results)
@@ -438,6 +484,9 @@ fn batch(options: &Options) -> Result<()> {
         turns += u64::from(count);
     }
     out.flush()?;
+    if let Some(vulkan) = vulkan {
+        vulkan.report();
+    }
     let seconds = start.elapsed().as_secs_f64();
     eprintln!(
         "{games} matches, {turns} turns, {jobs} workers in {seconds:.2}s ({:.1} matches/s, {:.1} turns/s)",

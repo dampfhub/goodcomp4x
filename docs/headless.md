@@ -40,6 +40,26 @@ against another build of the same toolchain. It uses the multiplayer
 checksum and covers more state than the result columns. It adds work on
 every turn, so omit it when measuring ordinary batch throughput.
 
+### Experimental Vulkan visibility
+
+On the GPU experiment branch, `--sight vulkan` computes each generated
+board's short-range line-of-sight masks in a Vulkan compute shader at
+match setup. It uses a compute queue without creating a window. The CPU
+uses the masks for bot visibility throughout the match. Terrain features
+such as forests may change, but the mountains that block these sight rays
+are fixed. Sight sources, their ranges, worked tiles, fog memory, bot
+decisions, and turn resolution come from the shared game code.
+
+Use `--sight live` for the default visibility rules or `--sight cpu-cache`
+to isolate the effect of caching from the Vulkan precompute. For parity,
+compare output with `--fingerprint` and add `--verify-sight` in either
+cache mode. Verification also checks the active visibility set at every
+bot planning phase, and checks every precomputed ray on Vulkan.
+
+```powershell
+.\target\release\vulkan_engine.exe simulate --scenario world --world-sides 2 --games 16 --turns 250 --seed 81000 --paired --blue frontier-mobilization --red expand-early --sight vulkan --verify-sight --fingerprint
+```
+
 ### Balance sweeps
 
 The release executable can change one or more simulation parameters without

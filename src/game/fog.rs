@@ -24,6 +24,8 @@
 
 use std::sync::Arc;
 
+#[path = "fog/sight_cache.rs"]
+pub(super) mod sight_cache;
 #[path = "fog/sighting_index.rs"]
 mod sighting_index;
 use sighting_index::SightingIndex;
@@ -35,14 +37,8 @@ use super::hex::{Hex, edge};
 use super::keys::Command;
 use super::terrain::Terrain;
 use super::unit::{Team, Unit, UnitType};
-use super::workers::{
-    FieldWorker, OUTPOST_SIGHT, Structure, StructureKind, WORKER_SIGHT, WorkerJob,
-};
+use super::workers::{FieldWorker, Structure, WorkerJob};
 
-/// How far a city sees, and a barracks.
-const CITY_SIGHT: i32 = 3;
-const BARRACKS_SIGHT: i32 = 1;
-const WATCHPOST_SIGHT: i32 = 4;
 /// Extra sight for a unit standing on hills.
 const HILLS_SIGHT: i32 = 1;
 /// Extra sight for a scout after a turn on lookout.
@@ -242,60 +238,17 @@ impl GameState {
 
     /// Every hex `team` sees now (`sight_of`), from its own units.
     fn side_sight(&self, team: Team) -> HashSet<Hex> {
-        self.sight_of(team, |idx| self.units[idx].team == team)
-    }
-
-    /// Every hex seen now by the units `looks` picks and by `team`'s
-    /// cities, barracks, watchposts, outposts and workers, and every tile a
-    /// city of `team` works, whatever the range or mountains: an enemy
-    /// standing on one of a side's tiles is always seen. That includes a
-    /// tile the city was working until a cut route took its citizen off it
-    /// (`remembered_worked`), so an enemy that ends a turn on a worked tile
-    /// doesn't vanish when the city reassigns the citizen.
-    fn sight_of(&self, team: Team, looks: impl Fn(usize) -> bool) -> HashSet<Hex> {
-        let mut seen = HashSet::default();
-        let mut look = |from: Hex, range: i32| {
-            for dq in -range..=range {
-                for dr in (-range).max(-dq - range)..=range.min(-dq + range) {
-                    let hex = Hex::new(from.q + dq, from.r + dr);
-                    if self.grid.contains(hex)
-                        && !seen.contains(&hex)
-                        && self.in_line_of_sight(from, hex)
-                    {
-                        seen.insert(hex);
-                    }
-                }
-            }
+        let looks = |idx: usize| self.units[idx].team == team;
+        let Some(mut seen) = sight_cache::side_sight(self, team, looks) else {
+            return self.sight_of(team, looks);
         };
-        for (idx, unit) in self.units.iter().enumerate() {
-            if looks(idx) {
-                look(unit.pos, self.sight(unit));
-            }
-        }
-        for city in self.cities.iter().filter(|c| c.team == team) {
-            look(city.pos, CITY_SIGHT);
-            if let Some(barracks) = city.barracks {
-                look(barracks, BARRACKS_SIGHT);
-            }
-            if let Some(post) = city.placed_site(Building::Watchpost) {
-                look(
-                    post,
-                    WATCHPOST_SIGHT + i32::from(self.grid.tile(post).hills),
-                );
-            }
-        }
-        for (&hex, structure) in &self.structures {
-            if structure.team == team && structure.kind == StructureKind::Outpost {
-                look(hex, OUTPOST_SIGHT);
-            }
-        }
-        for worker in self.field_workers.iter().filter(|w| w.team == team) {
-            look(worker.pos, WORKER_SIGHT);
-        }
-        for city in self.cities.iter().filter(|c| c.team == team) {
-            seen.extend(
-                city.worked()
-                    .chain(super::city::cluster_tiles(&city.remembered)),
+        self.include_worked_tiles(team, &mut seen);
+        if sight_cache::verifies() {
+            assert_eq!(
+                seen,
+                self.sight_of(team, looks),
+                "sight mismatch for {team:?} on turn {}",
+                self.turn
             );
         }
         seen
@@ -737,7 +690,9 @@ pub(super) mod tests {
     fn a_worked_tile_is_in_sight_past_range_and_mountains() {
         let (mut game, city, worked) = worked_tile_behind_the_mountain();
         let pos = game.cities[city].pos;
-        assert!(pos.distance(worked) > CITY_SIGHT && !game.in_line_of_sight(pos, worked));
+        assert!(
+            pos.distance(worked) > sight_cache::CITY_SIGHT && !game.in_line_of_sight(pos, worked)
+        );
         game.explore();
         let fog = game.fog();
         assert!(fog.sees(worked) && game.is_explored(worked));

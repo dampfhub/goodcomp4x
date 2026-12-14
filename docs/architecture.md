@@ -11,8 +11,9 @@ src/game/       all game state, rules, AI, drawing, UI
 src/renderer/   general 2D Vulkan renderer          (ash)
 ```
 
-The renderer knows nothing about the game, and the game never touches Vulkan: its only output is
-vertex lists. File-level maps and the rules for editing each layer are in `src/AGENTS.md`,
+The renderer knows nothing about the game. The game feeds drawing through vertex lists.
+The experimental headless visibility backend owns a separate Vulkan compute context.
+File-level maps and the rules for editing each layer are in `src/AGENTS.md`,
 `src/game/AGENTS.md` and `src/renderer/AGENTS.md`.
 
 ## Repository layout

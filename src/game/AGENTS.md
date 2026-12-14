@@ -72,6 +72,10 @@ behavior.
 
 ## Invariants
 
+- The experimental headless sight cache (`fog/sight_cache.rs`) is scoped to one
+  match and assumes the mountain terrain does not change during play. The
+  ordinary match and renderer use the existing sight rules. See `docs/headless.md`.
+
 - Hash maps and sets come from `fast_hash` (`HashMap::default()`, not `new()`), not
   `std::collections`: the default SipHash was a large share of frame and turn time. The
   exception is a set of keys straight off the network before they're checked (`check_plan`),

@@ -1,0 +1,79 @@
+#version 450
+
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer Data { uint words[]; };
+
+// Shared buffer: dimensions, offset count, cell count, nudge bits, packed
+// offset pairs, grid flags, then four visibility words per origin.
+int grid_index(ivec2 hex, ivec2 half_size) {
+    ivec2 cell = hex + half_size;
+    if (any(lessThan(cell, ivec2(0))) || any(greaterThan(cell, 2 * half_size))) {
+        return -1;
+    }
+    return cell.x * (2 * half_size.y + 1) + cell.y;
+}
+
+// Rust rounds away from zero at ties. GLSL round() leaves ties to the driver.
+float round_away(float x) {
+    float whole = trunc(x);
+    return whole + (abs(x - whole) >= 0.5 ? sign(x) : 0.0);
+}
+
+ivec2 round_hex(float q, float r) {
+    precise float s = -q - r;
+    float rq = round_away(q);
+    float rr = round_away(r);
+    float rs = round_away(s);
+    vec3 drift = abs(vec3(rq - q, rr - r, rs - s));
+    if (drift.x > drift.y && drift.x > drift.z) {
+        rq = -rr - rs;
+    } else if (drift.y > drift.z) {
+        rr = -rq - rs;
+    }
+    return ivec2(rq, rr);
+}
+
+bool clear_ray(ivec2 from, ivec2 delta, float nudge, ivec2 half_size, uint grid) {
+    int steps = (abs(delta.x) + abs(delta.y) + abs(delta.x + delta.y)) / 2;
+    precise float q0 = float(from.x) + nudge;
+    precise float r0 = float(from.y) + nudge;
+    for (int i = 1; i < steps; ++i) {
+        precise float t = float(i) / float(steps);
+        precise float q = q0 + float(delta.x) * t;
+        precise float r = r0 + float(delta.y) * t - 2.0 * nudge;
+        int index = grid_index(round_hex(q, r), half_size);
+        if (index >= 0 && (words[grid + uint(index)] & 2) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void main() {
+    ivec2 half_size = ivec2(words[0], words[1]);
+    uint offsets = words[2];
+    uint cells = words[3];
+    float nudge = uintBitsToFloat(words[4]);
+    uint grid = 5 + 2 * offsets;
+    uint invocation = gl_GlobalInvocationID.x;
+    uint cell = invocation / 4;
+    if (cell >= cells) {
+        return;
+    }
+    uint visible = 0;
+    if ((words[grid + cell] & 1) != 0) {
+        int stride = 2 * half_size.y + 1;
+        ivec2 from = ivec2(int(cell) / stride, int(cell) % stride) - half_size;
+        uint first = (invocation % 4) * 32;
+        for (uint offset = first; offset < min(first + 32, offsets); ++offset) {
+            ivec2 delta = ivec2(words[5 + 2 * offset], words[6 + 2 * offset]);
+            int to = grid_index(from + delta, half_size);
+            if (to >= 0 && (words[grid + uint(to)] & 1) != 0 &&
+                (clear_ray(from, delta, nudge, half_size, grid) ||
+                 clear_ray(from, delta, -nudge, half_size, grid))) {
+                visible |= 1u << (offset - first);
+            }
+        }
+    }
+    words[grid + cells + invocation] = visible;
+}
