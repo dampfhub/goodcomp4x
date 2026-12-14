@@ -29,6 +29,14 @@ against another build of the same toolchain. It uses the multiplayer
 checksum and covers more state than the result columns. It adds work on
 every turn, so omit it when measuring ordinary batch throughput.
 
+`--conquest-stats` appends match-wide capture count, the last capture's
+turn (zero if none), and breached city turns. A city contributes one
+breached city turn when its command post is still breached at the end
+of a turn. These fields repeat for each side row; count them once per match.
+
+In bot matches, the shared turn resolver skips player fog refreshes,
+camera and animation updates, and player queue replanning.
+
 The runner uses the live game's scenario setup, AI planner, and turn resolver.
 Every seat is controlled by the AI, including during city assaults.
 `standard` is the ordinary AI. `melee-first` and `ranged-first` change

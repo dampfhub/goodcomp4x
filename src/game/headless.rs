@@ -29,6 +29,7 @@ Usage: vulkan_engine simulate [OPTIONS]
   --reverse-planning  plan bot turns in reverse side order
   --trace         log combat, city state and timing for one match (--games 1)
   --fingerprint   append a cumulative turn checksum to the CSV for parity checks
+  --conquest-stats  append capture count, last capture turn, and breached city turns
   --shard N/M     run shard N of M (1-based), keeping paired seeds together
 
 CSV goes to stdout and throughput to stderr. Other sides use standard.";
@@ -46,6 +47,7 @@ struct Options {
     reverse_planning: bool,
     trace: bool,
     fingerprint: bool,
+    conquest_stats: bool,
     shard: (usize, usize),
 }
 
@@ -64,6 +66,7 @@ impl Default for Options {
             reverse_planning: false,
             trace: false,
             fingerprint: false,
+            conquest_stats: false,
             shard: (1, 1),
         }
     }
@@ -122,6 +125,10 @@ pub(crate) fn run(mut args: impl Iterator<Item = String>) -> Result<()> {
             }
             "--fingerprint" => {
                 options.fingerprint = true;
+                continue;
+            }
+            "--conquest-stats" => {
+                options.conquest_stats = true;
                 continue;
             }
             "--reverse-planning" => {
@@ -230,6 +237,8 @@ fn play(options: &Options, index: usize) -> (String, u32) {
     let mut planning = Duration::ZERO;
     let mut resolving = Duration::ZERO;
     let mut fingerprint = 0_u64;
+    let mut city_owners = super::fast_hash::HashMap::default();
+    let (mut captures, mut last_capture, mut breached_city_turns) = (0_u64, 0, 0_u64);
 
     let mut ever_owned_city = [false; Team::ALL.len()];
     let (sides, outcome, winner) = loop {
@@ -251,6 +260,16 @@ fn play(options: &Options, index: usize) -> (String, u32) {
         let mut sides: [Side; Team::ALL.len()] = Default::default();
         let mut has_settler = [false; Team::ALL.len()];
         for city in &game.cities {
+            if options.conquest_stats {
+                if city_owners
+                    .insert(city.id, city.team)
+                    .is_some_and(|owner| owner != city.team)
+                {
+                    captures += 1;
+                    last_capture = game.turn;
+                }
+                breached_city_turns += u64::from(city.interior.core_hp <= 0.0);
+            }
             let side = &mut sides[city.team.index()];
             side.cities += 1;
             side.population += city.population;
@@ -290,7 +309,7 @@ fn play(options: &Options, index: usize) -> (String, u32) {
                     }
                 }
                 let start = options.trace.then(Instant::now);
-                game.update(0.0);
+                game.update_turn(0.0, false);
                 if options.fingerprint {
                     fingerprint = fingerprint.rotate_left(7) ^ game.checksum();
                 }
@@ -321,6 +340,10 @@ fn play(options: &Options, index: usize) -> (String, u32) {
         .expect("writing to a String cannot fail");
         if options.fingerprint {
             write!(rows, ",{fingerprint:016x}").expect("writing to a String cannot fail");
+        }
+        if options.conquest_stats {
+            write!(rows, ",{captures},{last_capture},{breached_city_turns}")
+                .expect("writing to a String cannot fail");
         }
         rows.push('\n');
     }
@@ -365,9 +388,14 @@ fn batch(options: &Options) -> Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     writeln!(
         out,
-        "match,seed,scenario,turns,outcome,winner,side,policy,cities,population,units{}",
+        "match,seed,scenario,turns,outcome,winner,side,policy,cities,population,units{}{}",
         if options.fingerprint {
             ",fingerprint"
+        } else {
+            ""
+        },
+        if options.conquest_stats {
+            ",captures,last_capture,breached_city_turns"
         } else {
             ""
         }
