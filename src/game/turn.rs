@@ -8,6 +8,7 @@ use super::fast_hash::HashMap;
 use super::hex::Hex;
 use super::unit::{Team, Unit, UnitType};
 use super::{GameState, combat};
+mod occupancy;
 
 /// Seconds between steps while a turn plays out, and how long the units that
 /// just acted stay highlighted. Staggering steps makes the order legible.
@@ -129,26 +130,29 @@ impl GameState {
         self.step_timer = STEP_INTERVAL;
     }
 
-    /// Advances turn playback by `dt` seconds, playing the next step once
-    /// `STEP_INTERVAL` has passed. Steps where nobody acts are skipped.
+    /// Advances the game's turn playback and its presentation by `dt`.
     pub fn update(&mut self, dt: f32) {
-        self.take_back_on_new_orders();
-        self.close_research_behind();
-        self.explore();
-        self.camera.update(dt);
-        self.age_effects(dt);
-        self.age_transition(dt);
-        self.highlight_timer -= dt;
-        if self.highlight_timer <= 0.0 {
-            self.recent_actors.clear();
+        self.update_turn(dt, true);
+    }
+
+    pub(super) fn update_turn(&mut self, dt: f32, presentation: bool) {
+        if presentation {
+            self.take_back_on_new_orders();
+            self.close_research_behind();
+            self.explore();
+            self.camera.update(dt);
+            self.age_effects(dt);
+            self.age_transition(dt);
+            self.highlight_timer -= dt;
+            if self.highlight_timer <= 0.0 {
+                self.recent_actors.clear();
+            }
         }
 
         if !self.is_resolving() {
             return;
         }
         self.step_timer -= dt;
-        // With instant playback (a player setting, `settings.rs`) every step resolves at
-        // once, still in order, so the outcome is the same.
         if self.step_timer > 0.0 && !self.settings.instant_playback {
             return;
         }
@@ -157,7 +161,7 @@ impl GameState {
             self.recent_actors.clear();
         }
         // Where everything is drawn now, for what moves to glide from.
-        let before = self.before_steps();
+        let before = presentation.then(|| self.before_steps()).flatten();
         while let Some(step) = self.pending_steps.pop_front() {
             let actors = match step {
                 Step::Units(unit_type, phase) => self.resolve_step(unit_type, phase),
@@ -196,10 +200,13 @@ impl GameState {
             self.advance_queues();
             log::info!("=== turn {} resolved ===", self.turn);
             self.finish_lockstep_turn();
-            // Planning begins: the player's queues go on from what they now
-            // know. After the network turn's start snapshot, so it's planning.
-            self.replan_queues();
-            self.select_next_needing_attention(None);
+            // The player's queues use the board after the lockstep snapshot.
+            if presentation {
+                self.replan_queues();
+                self.select_next_needing_attention(None);
+            } else {
+                self.effects.clear();
+            }
         }
         self.start_transition(before, turn_over);
     }
@@ -347,14 +354,7 @@ impl GameState {
             }
             // Units in a contested hex fight whether or not they have orders,
             // and units on alert fire at an enemy in range.
-            Phase::Attack => (0..self.units.len())
-                .filter(of_type)
-                .filter(|&i| {
-                    self.units[i].planned_attack.is_some()
-                        || self.rival_of(i).is_some()
-                        || self.alert_target(i).is_some()
-                })
-                .collect(),
+            Phase::Attack => self.attack_step_actors(unit_type),
         };
         if actors.is_empty() {
             return Vec::new();
@@ -432,15 +432,7 @@ impl GameState {
             .zip(&dests)
             .map(|(&i, &dest)| {
                 let unit = &self.units[i];
-                let open = self
-                    .reachable_hexes_by(unit.pos, unit.stats().move_range.max(1), |a, b| {
-                        if unit.is_naval() {
-                            self.grid.contains(b) && self.grid.terrain(b).is_water()
-                        } else {
-                            self.can_step(a, b, unit.team)
-                        }
-                    })
-                    .contains(&dest)
+                let open = self.can_reach_move(unit, dest)
                     || self.rail_transfer_available(unit.pos, dest, unit.team, None);
                 if !open {
                     log::info!(
@@ -481,11 +473,14 @@ impl GameState {
             }
         }
 
+        let occupancy = occupancy::Occupancy::new(&self.units);
+        let mover_slots = occupancy::mover_slots(self.units.len(), movers);
         let mut swaps = Vec::new();
-        for a in 0..movers.len() {
-            for b in a + 1..movers.len() {
-                let (unit_a, unit_b) = (&self.units[movers[a]], &self.units[movers[b]]);
-                if dests[a] != unit_b.pos || dests[b] != unit_a.pos {
+        for (a, &dest) in dests.iter().enumerate() {
+            for &occupant in occupancy.at(dest) {
+                let b = mover_slots[occupant];
+                let (unit_a, unit_b) = (&self.units[movers[a]], &self.units[occupant]);
+                if b == usize::MAX || b <= a || dests[b] != unit_a.pos {
                     continue;
                 }
                 if unit_a.team == unit_b.team {
@@ -507,12 +502,10 @@ impl GameState {
                 if !moving[m] {
                     continue;
                 }
-                let staying = self.units_at(dests[m]).find(|&occupant| {
-                    !movers
-                        .iter()
-                        .zip(&moving)
-                        .any(|(&i, &ok)| i == occupant && ok)
-                });
+                let staying =
+                    occupancy.at(dests[m]).iter().copied().find(|&occupant| {
+                        !moving.get(mover_slots[occupant]).copied().unwrap_or(false)
+                    });
                 if let Some(occupant) = staying {
                     log::info!(
                         "{} move blocked: {} holds the hex",
